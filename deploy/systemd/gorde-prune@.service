@@ -1,0 +1,10 @@
+# Retention runs from a host whose credentials may delete; see docs/operations.md
+[Unit]
+Description=gorde prune (%i)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=gorde
+EnvironmentFile=-/etc/gorde/env
+ExecStart=/usr/local/bin/gorde --config /etc/gorde/gorde.yaml --log-format json prune %i

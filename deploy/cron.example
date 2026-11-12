@@ -1,0 +1,8 @@
+# /etc/cron.d/gorde - the four schedules. Exit 10 (lock held) is expected noise for `run`.
+GORDE_CONFIG=/etc/gorde/gorde.yaml
+30 2 * * *   gorde  gorde --log-format json run nightly     2>>/var/log/gorde/run.log    || [ $? -eq 10 ]
+0  5 * * 0   gorde  gorde --log-format json prune nightly   2>>/var/log/gorde/prune.log
+0  3 * * 6   gorde  gorde --log-format json verify nightly --restore 2>>/var/log/gorde/verify.log
+0  4 * * 3   gorde  gorde --log-format json check nightly --read-data-subset 5% 2>>/var/log/gorde/check.log
+# PITR: ship WAL / binlogs every 15 minutes
+*/15 * * * * gorde  gorde --log-format json run pg-wal 2>>/var/log/gorde/wal.log || [ $? -eq 10 ]

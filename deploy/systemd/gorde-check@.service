@@ -1,0 +1,8 @@
+[Unit]
+Description=gorde repository check (%i)
+
+[Service]
+Type=oneshot
+User=gorde
+EnvironmentFile=-/etc/gorde/env
+ExecStart=/usr/local/bin/gorde --config /etc/gorde/gorde.yaml --log-format json check %i --read-data-subset 5%%

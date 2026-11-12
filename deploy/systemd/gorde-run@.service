@@ -1,0 +1,16 @@
+# gorde backup for one job: systemctl enable --now gorde-run@nightly.timer
+[Unit]
+Description=gorde backup (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=gorde
+EnvironmentFile=-/etc/gorde/env
+ExecStart=/usr/local/bin/gorde --config /etc/gorde/gorde.yaml --log-format json run %i
+# 10 = another run still holds the lock: not a failure worth an alert
+SuccessExitStatus=10
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

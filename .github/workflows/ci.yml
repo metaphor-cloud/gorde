@@ -1,0 +1,89 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  # Every supported Python: 3.12 is the floor in requires-python, 3.15 is what the image ships.
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13", "3.14", "3.15"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install restic
+        run: sudo apt-get update && sudo apt-get install -y restic
+      - run: uv sync --group dev
+      - run: uv run ruff check src tests
+      - run: uv run ruff format --check src tests
+      - run: uv run mypy
+      - run: uv run pytest -q
+
+  # The floor and the newest; the versions between are covered on Linux.
+  test-windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.15"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install restic
+        run: choco install restic -y --no-progress
+        shell: pwsh
+      - name: SQL Server LocalDB (if present)
+        run: sqllocaldb info
+        shell: pwsh
+        continue-on-error: true
+      - run: uv sync --group dev
+      - run: uv run mypy
+      - run: uv run pytest -q
+
+  lint-workflows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker://rhysd/actionlint:1.7.7
+        with:
+          args: -color
+
+  # The release builds this for two architectures; a tag must not be the first
+  # time it is exercised. The pgdg repo and the restic/go-sqlcmd release URLs move.
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: gorde:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: The image runs gorde and ships every client
+        run: |
+          docker run --rm gorde:ci version
+          docker run --rm --entrypoint sh gorde:ci -c 'for t in restic pg_dump pg_restore pg_dumpall psql mysqldump mysql mysqlbinlog mariadb-dump mariadb sqlcmd; do command -v "$t" || exit 1; done'
+          docker run --rm --entrypoint mysqldump gorde:ci --version | grep -q 'MySQL Community Server'
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.15"
+      - run: uv sync --group dev
+      # The image's own clients against Aurora MySQL 8.0 and Aurora PostgreSQL 15 server versions (tests/test_image.py).
+      - name: The image backs up, verifies by restore and prunes MySQL 8.0 and PostgreSQL 15
+        run: uv run pytest -q -m image
+        env:
+          GORDE_TEST_IMAGE: gorde:ci
