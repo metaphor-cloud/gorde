@@ -52,6 +52,10 @@ from gorde.sources.mysql.conn import (
 FORMAT = "mysql_logical"
 SOURCE_DATA_RENAME = Version((8, 0, 26))
 HEADER_BYTES = 64 * 1024
+TRAILER_BYTES = 4 * 1024
+DUMP_COMPLETED = b"-- Dump completed"
+"""mysqldump's last line. Without it, a stream that exited 0 still ended early."""
+NO_TRAILER_ARGS = frozenset({"--skip-comments", "--compact", "--comments=0", "--comments=FALSE"})
 _MASTER_RE = re.compile(
     r"CHANGE (?:MASTER|REPLICATION SOURCE) TO (?:MASTER|SOURCE)_LOG_FILE='([^']+)',\s*(?:MASTER|SOURCE)_LOG_POS=(\d+)"
 )
@@ -670,6 +674,9 @@ class MySQLDriver(SourceDriver):
 
     # -- dump ----------------------------------------------------------------------------
 
+    def _expects_trailer(self) -> bool:
+        return not any(a in NO_TRAILER_ARGS for a in self.cfg.extra_args)
+
     def _dump_argv(self, database: str, consistency: str, out: Path | None) -> list[str]:
         conn = self.conn()
         client = self.client()
@@ -878,6 +885,7 @@ class MySQLDriver(SourceDriver):
         assert proc.stdout is not None and proc.stderr is not None
         err_chunks: list[bytes] = []
         head = bytearray()
+        tail = bytearray()
 
         def drain() -> None:
             with contextlib.suppress(OSError, ValueError):
@@ -889,6 +897,8 @@ class MySQLDriver(SourceDriver):
         def on_chunk(chunk: bytes) -> None:
             if len(head) < HEADER_BYTES:
                 head.extend(chunk[: HEADER_BYTES - len(head)])
+            tail.extend(chunk[-TRAILER_BYTES:])
+            del tail[:-TRAILER_BYTES]
 
         def finish() -> DumpResult:
             rc = proc.wait()
@@ -901,6 +911,17 @@ class MySQLDriver(SourceDriver):
                     reason="mysqldump_failed",
                     exit_code=rc,
                     stderr=err[-1000:],
+                )
+            if self._expects_trailer() and DUMP_COMPLETED not in tail:
+                self.log.error(
+                    "mysqldump stream has no completion trailer",
+                    reason="mysqldump_truncated",
+                    database=artifact.object,
+                    stderr=err[-500:],
+                )
+                raise SourceError(
+                    f"mysqldump {artifact.object} exited 0 without its '-- Dump completed' line",
+                    reason="mysqldump_truncated",
                 )
             if err:
                 self.log.warn(

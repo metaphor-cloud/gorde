@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from gorde.core.credentials import CredentialDir
-from gorde.core.errors import PreflightError, RepositoryError
+from gorde.core.errors import PreflightError, RepositoryError, SourceError
 from gorde.core.snapshots import restic_tree_path
 from gorde.restic.client import MIN_RESTIC, Restic
 
@@ -76,6 +76,29 @@ def test_backup_snapshots_dump_forget(restic: Restic, tmp_path: Path) -> None:
     restic.forget_snapshots([s1.snapshot_id])
     assert [s.id for s in restic.snapshots()] == [s2.snapshot_id]
     assert "no errors were found" in restic.check().lower()
+
+
+def test_backup_stdin_saves_no_snapshot_when_the_producer_fails(restic: Restic) -> None:
+    calls: list[int] = []
+
+    def producer_failed() -> None:
+        calls.append(1)
+        raise SourceError("dump client exited 1", reason="fake_fail")
+
+    with pytest.raises(SourceError):
+        restic.backup_stdin(
+            io.BytesIO(b"y" * (3 << 20)),
+            filename="job__db.dump",
+            tags=["gorde-artifact"],
+            before_eof=producer_failed,
+        )
+    assert calls == [1]
+    # restic is killed before EOF, so nothing needs forgetting (which takes delete rights)
+    assert restic.snapshots() == []
+    ok = restic.backup_stdin(
+        io.BytesIO(b"z"), filename="job__db.dump", tags=["gorde-artifact"], before_eof=calls.clear
+    )
+    assert calls == [] and [s.id for s in restic.snapshots()] == [ok.summary.snapshot_id]
 
 
 def test_backup_stdin_hashes_and_is_stable(restic: Restic) -> None:

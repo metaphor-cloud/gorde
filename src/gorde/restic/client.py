@@ -375,11 +375,17 @@ class Restic:
         tags: Sequence[str],
         host: str | None = None,
         on_chunk: Callable[[bytes], None] | None = None,
+        before_eof: Callable[[], None] | None = None,
     ) -> StdinBackupResult:
         """Pipe `reader` into `restic backup --stdin`, hashing it on the way.
 
         `filename` must be stable across runs for the same job and object, or restic's
         parent-snapshot selection misses and dedup degrades.
+
+        restic saves the snapshot when its stdin reaches EOF. `before_eof` runs after
+        `reader` is exhausted and before stdin is closed: if it raises, restic is killed
+        first, so a failed producer never leaves a snapshot behind. Forgetting one later
+        would need delete rights the backup role may not have.
         """
         args = ["backup", "--json", "--stdin", "--stdin-filename", filename]
         for t in tags:
@@ -411,8 +417,15 @@ class Restic:
                     proc.stdin.write(chunk)
                     if on_chunk:
                         on_chunk(chunk)
+                if before_eof:
+                    before_eof()
             except BrokenPipeError:
                 pass
+            except BaseException:
+                # kill before stdin closes: EOF is what makes restic save the snapshot
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                raise
             finally:
                 with contextlib.suppress(OSError, ValueError):
                     proc.stdin.close()
@@ -423,6 +436,11 @@ class Restic:
                 proc.kill()
             drain.finish()
             proc.wait()
+            self.log.warn(
+                "restic stdin backup aborted before eof",
+                reason="stdin_backup_aborted",
+                filename=filename,
+            )
             raise
         finally:
             self._children.discard(proc)

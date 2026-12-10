@@ -526,6 +526,27 @@ def test_password_never_visible_to_a_concurrent_process(
     assert [ln for ln in env_lines if "gorde-pw" in ln] == ["GORDE_TEST_MYSQL_PASSWORD=gorde-pw"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="wrapper scripts are POSIX")
+def test_stream_without_completion_trailer_saves_nothing(
+    tmp_path: Path, repo: Path, state_dir: Path, server: MyServer
+) -> None:
+    dump_name = "mysqldump" if server.variant == "mysql" else "mariadb-dump"
+    # exits 0 but drops the last line: a stream cut short by something other than mysqldump
+    body = 'if [ "$1" = "--version" ]; then exec "$REAL" "$@"; fi\n"$REAL" "$@" | sed \'$d\''
+    wrap = _wrapper_bin(tmp_path, server.bin_dir, dump_name, body, server.variant)
+    g = Gorde.from_file(
+        write_cfg(
+            tmp_path, repo, state_dir, server, staging="never", databases="[shop]", bin_dir=wrap
+        )
+    )
+    g.init_repository("my")
+    result = g.run_job("my")
+    assert result.status == "failed"
+    assert result.reason == "mysqldump_truncated"
+    with Restic.open(g.config.repositories["main"]) as r:
+        assert r.snapshots() == []
+
+
 def test_prune_gate_without_level2(
     tmp_path: Path, repo: Path, state_dir: Path, mysql: MyServer
 ) -> None:

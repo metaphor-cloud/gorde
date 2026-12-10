@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from gorde.core.errors import ConfigError, ExitCode, SourceError
+from gorde.core.errors import ConfigError, ExitCode, RepositoryError, SourceError
 from gorde.core.snapshots import list_snapshots
 from gorde.sdk import Gorde
 from gorde.sources.base import RestoreTarget
@@ -85,7 +85,14 @@ def test_stream_run(write_config: ConfigWriter) -> None:
     assert v.passed and v.level == 2
 
 
-def test_stream_partial_forgets_broken_artifact(write_config: ConfigWriter) -> None:
+def test_stream_failure_saves_no_snapshot_even_without_delete_rights(
+    write_config: ConfigWriter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the backup role in the target design has no DeleteObject on snapshots/
+    def no_delete(self: Restic, ids: list[str]) -> None:
+        raise RepositoryError("AccessDenied: DeleteObject", reason="restic_failed")
+
+    monkeypatch.setattr(Restic, "forget_snapshots", no_delete)
     g = Gorde.from_file(write_config(staging="never", source_extra="fail: [beta]"))
     g.init_repository("nightly")
     result = g.run_job("nightly")
@@ -98,9 +105,8 @@ def test_stream_partial_forgets_broken_artifact(write_config: ConfigWriter) -> N
     assert {d.name: d.status for d in m.databases} == {"alpha": "ok", "beta": "failed"}
     with gorde_restic(g) as restic:
         arts = restic.snapshots(tags=["gorde-artifact", "job:nightly"])
-        assert [a.tag_value("object") for a in arts] == ["alpha"], (
-            "partial artifact must be forgotten"
-        )
+        assert [a.tag_value("object") for a in arts] == ["alpha"]
+        assert len(restic.snapshots()) == 2, "alpha's artifact and the manifest, nothing else"
 
 
 def test_staged_partial(write_config: ConfigWriter) -> None:

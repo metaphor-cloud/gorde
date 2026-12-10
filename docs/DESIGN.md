@@ -173,8 +173,10 @@ documented as costing dedup.
   check, then `restic backup <dir>`. Uniform, resumable, checksum known before upload, and the
   only path MSSQL can take. Costs free disk about the size of the largest database.
 - `never` - `pg_dump`/`mysqldump` pipe straight into `restic backup --stdin`. Requires the
-  driver's `supports_stream`; refused otherwise. No scratch disk, but no pre-ingest verification
-  and a mid-stream failure leaves a partial snapshot to clean up.
+  driver's `supports_stream`; refused otherwise. No scratch disk, but no pre-ingest verification.
+  The dump client's exit code and end-of-stream checks (mysqldump's `-- Dump completed` line)
+  run before restic's stdin is closed; on failure restic is killed before EOF, so no snapshot
+  is written and no delete permission is needed to clean up. Orphaned packs go at the next prune.
 - `auto` - stream where the driver supports it and the job has no staging path configured.
 
 Both paths are hardened and tested, because both are reachable in production.

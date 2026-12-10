@@ -17,6 +17,7 @@ from gorde.core.errors import (
     ExitCode,
     GordeError,
     Interrupted,
+    RepositoryError,
     SourceError,
     VerificationError,
 )
@@ -387,39 +388,34 @@ def _stream_one(
     argv: list[list[str]],
     merged: DumpResult,
 ) -> DatabaseOutcome:
-    snapshot_id: str | None = None
+    finished: list[DumpResult] = []
     try:
         with ctx.driver.open_stream(planned, plan) as handle:
             argv.append(list(handle.argv))
-            try:
-                streamed = ctx.restic.backup_stdin(
-                    handle.reader,
-                    filename=planned.filename,
-                    tags=artifact_tags(ctx.job_name, run_id, planned.object),
-                    host=_host(),
-                    on_chunk=handle.on_chunk,
-                )
-                snapshot_id = streamed.summary.snapshot_id
-            finally:
-                # restic may have exited early; the client must not block on a closed pipe
-                if handle.reader.closed is False:
-                    pass
-            part: DumpResult = handle.finish()
-    except GordeError as e:
-        if snapshot_id:
-            ctx.log.warn(
-                "forgetting partial artifact snapshot",
-                reason="stream_partial_cleanup",
-                snapshot=snapshot_id[:8],
-                object=planned.object,
+            streamed = ctx.restic.backup_stdin(
+                handle.reader,
+                filename=planned.filename,
+                tags=artifact_tags(ctx.job_name, run_id, planned.object),
+                host=_host(),
+                on_chunk=handle.on_chunk,
+                # the producer's exit and end-of-stream checks gate restic's EOF
+                before_eof=lambda: finished.append(handle.finish()),
             )
-            ctx.restic.forget_snapshots([snapshot_id])
+            if not finished:
+                raise RepositoryError(
+                    "restic exited before the dump stream ended",
+                    reason="stream_eof_not_reached",
+                    object=planned.object,
+                )
+    except GordeError as e:
         ctx.log.error(
             "artifact stream failed", reason=e.reason, object=planned.object, error=e.message
         )
         return DatabaseOutcome(
             name=planned.object, status="failed", error=e.message, reason=e.reason
         )
+    part = finished[0]
+    snapshot_id = streamed.summary.snapshot_id
     artifacts.append(
         ArtifactRecord(
             path=planned.filename,
